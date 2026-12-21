@@ -1,0 +1,17 @@
+__pycache__/
+*.pyc
+.env*
+*.npz
+*.pt
+*.pth
+*.safetensors
+auth.json
+data/
+references/
+runs/
+.venv/
+.farm/
+.ruff_cache/
+*.log
+*.bundle
+*.zip

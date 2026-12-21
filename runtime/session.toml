@@ -1,0 +1,23 @@
+approval_policy = "never"
+default_permissions = "research"
+web_search = "disabled"
+[features]
+apps = false
+multi_agent = false
+plugins = false
+memories = false
+shell_snapshot = false
+[permissions.research.filesystem]
+":root" = "deny"
+":minimal" = "read"
+"/usr" = "read"
+"/etc/ld.so.cache" = "read"
+"/opt" = "read"
+"/project" = "read"
+"/project/lab/ideas" = "write"
+"/project/exchange" = "write"
+"/tmp" = "write"
+"/session/tmp/arg0" = "read"
+"/session/auth.json" = "deny"
+[permissions.research.network]
+enabled = false

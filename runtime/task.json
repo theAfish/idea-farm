@@ -1,0 +1,9 @@
+{
+  "goal": "",
+  "metrics": {},
+  "constraints": [],
+  "approved": false,
+  "gpu": false,
+  "max_jobs": 3,
+  "job_seconds": 1800
+}

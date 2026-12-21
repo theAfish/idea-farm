@@ -1,0 +1,16 @@
+{
+  "goal": "在纯碳蒸馏开发集上同时改善参考模型的精度和端到端速度。",
+  "metrics": {
+    "E_mae": "十族等权能量 MAE",
+    "F_mae": "十族等权力 MAE",
+    "F_frame_p95": "族内逐帧分量 MAE 的 P95",
+    "speedup": "dev20 和 cell512 加速比"
+  },
+  "constraints": [
+    "同一检查点满足 lab/AGENTS.md 的物理和逐族门槛"
+  ],
+  "approved": false,
+  "gpu": true,
+  "max_jobs": 3,
+  "job_seconds": 3600
+}
