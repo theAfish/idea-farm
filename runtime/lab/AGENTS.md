@@ -7,3 +7,5 @@
 若需要提交实验，先读 ../engine/evaluate.py 了解输入契约。在 ideas/<方案名>/ 中准备方案。通过 python ../engine/submit.py --name <新运行名> --idea <方案名> --hypothesis "待检验的判断" 提交。运行名不能复用。等待本次完成后再提交，失败也占预算。缺少 report.json 视为未完成。
 
 在 ideas/ledger.md 追加本轮问题、证据、运行名、尚未解决的分歧和建议。区分观测与猜测。按当前任务的停止条件和预算收尾。
+
+若 task.json 有 stage，只按当前阶段的目标和约束提交。base 非空时从 runs/<base>/candidate 取得本阶段的起点，不直接修改它。若 locked 为 true，复制完整文件集到新方案目录，只能改 editable 列出的文件，保持其余文件逐字节不变，不许更换架构或绕过验证。先读 verify 的等价判定。按本阶段的协议重新测量，不能沿用不同阶段的分数。无需从外部获取历史。

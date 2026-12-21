@@ -6,6 +6,8 @@ import re
 import shutil
 from pathlib import Path
 
+from boundary import enforce, files
+
 lab = Path("/project/lab")
 
 
@@ -25,20 +27,31 @@ def main():
     output = lab / "runs" / args.name
     candidate = output / "candidate"
     source = lab / "ideas" / args.idea
-    if source.is_symlink() or not source.is_dir() or any(f.is_symlink() for f in source.rglob("*")):
-        parser.error("Expected a candidate directory without symlinks")
-    shutil.copytree(source, candidate)
     protocol = {"task": task, **vars(args)}
     (output / "protocol.json").write_text(json.dumps(protocol, indent=2))
+    files(source)
+    shutil.copytree(source, candidate)
     from evaluate import evaluate
 
+    stage = task.get("stage", {})
+    locked = stage.get("locked", False)
+    if locked:
+        from evaluate import verify
+
+        reference = enforce(lab, candidate, stage)
+        if verify(reference, candidate, output, task) is not True:
+            raise ValueError("Equivalence check failed")
     result = evaluate(candidate, output, task)
+    if locked:
+        enforce(lab, candidate, stage)
     if not isinstance(result, dict) or not isinstance(result.get("metrics"), dict):
         raise TypeError("Evaluator must return an object with metrics")
     missing = task["metrics"].keys() - result["metrics"].keys()
     if missing:
         raise ValueError(f"Missing metrics: {sorted(missing)}")
-    report = json.dumps({**result, "protocol": protocol}, allow_nan=False, indent=2)
+    report = json.dumps(
+        {**result, "protocol": protocol, "equivalence_checked": locked}, allow_nan=False, indent=2
+    )
     tmp = output / "report.tmp"
     tmp.write_text(report)
     tmp.replace(output / "report.json")

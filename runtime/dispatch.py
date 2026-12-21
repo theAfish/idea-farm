@@ -46,6 +46,10 @@ def require_ready():
         tree = ast.parse(evaluator.read_text(encoding="utf8"))
         if not any(isinstance(node, ast.FunctionDef) and node.name == "evaluate" for node in tree.body):
             sys.exit("Draft evaluator. Supply evaluate() in engine/evaluate.py.")
+        if task.get("stage", {}).get("locked") and not any(
+            isinstance(node, ast.FunctionDef) and node.name == "verify" for node in tree.body
+        ):
+            sys.exit("Locked stages require verify(reference, candidate, output, task)")
     for key in ("max_jobs", "job_seconds"):
         if type(task.get(key)) is not int or task[key] < 1:
             sys.exit("Expected positive integer for " + key)
@@ -162,12 +166,17 @@ def read_request(p):
 
 
 def run_one(q, req, allowed):
+    record = None
     try:
         args = read_request(req)
         req.unlink()
         if not allowed:
             raise ValueError("Session job limit reached. Summarize and stop.")
         cmd = worker_command(args)
+        path = root / ".farm" / "attempts" / (args[1] + ".json")
+        path.parent.mkdir(exist_ok=True, parents=True)
+        record = {"stage": task.get("stage", {}).get("id", 1), "start": time.time()}
+        path.write_text(json.dumps(record))
         # No inherited input, no evaluation on the host, no output file chosen by caller.
         with tempfile.TemporaryFile() as log:
             code = sp.call(
@@ -178,6 +187,9 @@ def run_one(q, req, allowed):
     except (ValueError, OSError, RecursionError, sp.TimeoutExpired) as e:
         code, msg = 2, str(e)
         req.unlink(missing_ok=True)
+    if record is not None:
+        record.update(code=code, end=time.time(), error=msg[-1500:] if code else "")
+        path.write_text(json.dumps(record))
     with tempfile.NamedTemporaryFile(mode="w", dir=q, delete=False) as f:
         json.dump({"exit": code, "output": msg}, f)
     os.replace(f.name, req.with_suffix(".reply"))

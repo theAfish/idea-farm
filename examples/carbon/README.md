@@ -22,3 +22,13 @@ bash launch.sh run --name b01-start --idea bridge --steps 100 --per-family 16
 ~~~
 
 以上用于检查接口。完整开发评测需使用 --per-family 0。开发集参与了架构选择，独立验证需单独准备。
+
+## 只读历史档案
+
+如果本机另有早期四批格式的开发报告，可显式载入只读档案。参数指向含有 lab/runs、official-reference.json 和 engine/benchmarks.json 的原始工作区。可用 --highlight 指定你选定的运行名。该适配器只读评测摘要与协议，不导入候选或加载训练数据。启动时生成档案快照，重启后重新读取。
+
+~~~sh
+python dashboard.py --carbon /path/to/old-workspace --highlight RUN_ID
+~~~
+
+档案只供本机浏览。研究田和工作进程均不挂载这个目录，不能把档案实验直接选为可编辑田的起点。

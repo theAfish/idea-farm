@@ -26,6 +26,7 @@ def create(directory, example=None):
         "task.json",
         "lab/AGENTS.md",
         "engine/evaluate.py",
+        "engine/boundary.py",
         "engine/probe.py",
         "engine/run.py",
         "engine/status.py",

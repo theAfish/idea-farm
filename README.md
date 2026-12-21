@@ -14,6 +14,18 @@ Idea Farm runs independent Codex research workspaces in bounded rounds. Each fie
 | 一轮 | 每块参与的田运行一次会话，田内可以依次提交多个实验 |
 | 一批 | 选定的田按照并发上限执行若干轮，轮与轮之间同步 |
 
+## 本机管理台
+
+在仓库根运行以下命令，然后打开 [Idea Farm](http://127.0.0.1:18765/)。
+
+~~~sh
+python dashboard.py
+~~~
+
+管理台默认只监听本机，将新田放在仓库旁的 `idea-fields/`。可在网页上创建田、设置目标与指标、上传数据和参考文件、导入评测程序、分批调度并查看实验曲线。首次运行默认只做环境自检。开启自动演化需要显式批准，且涉及联网和模型额度。
+
+每块田可以划分多个**培养阶段**。从任意完成的实验创建新阶段，保留上一阶段的评测协议和结果。可以自由调整目标，也可以指定只允许修改的文件，配合自定义等价检查约束改动。详见[阶段管理与安全边界](docs/dashboard.md)。
+
 ## 从两块空白田开始
 
 仓库脚本使用 Python 3.10+ 标准库。创建田和运行单元测试不需要登录。实际实验运行在 Linux 或 Windows 的 WSL Ubuntu 中，需要 Bubblewrap。命令沙箱检查和自动会话还需 Linux 原生 Codex CLI，详见[运行环境](docs/runtime.md)。
@@ -33,7 +45,7 @@ python ideafarm.py batch ../fields/a ../fields/b --parallel 2
 1. 在田内填写 `task.json`。用自己的话写 `goal`，用 `metrics` 把指标名映射到定义、单位和判断规则，把限制写入 `constraints`。不要求所有指标都越小越好，也不会自动把它们合成一个分数。
 2. 放入允许研究 Agent 阅读的 `data/` 和 `references/`。不需要资料时可以留空。独立盲测始终留在田外。
 3. 在 `engine/evaluate.py` 中定义 `evaluate(candidate, output, task)`。前两个参数是候选快照目录和本次输出目录，第三个参数是任务配置。返回包含 `metrics` 字典的 JSON 可序列化对象，覆盖已声明的指标。候选文件格式、执行方式和评判方法由你决定。把输入约定写清楚供 Agent 阅读。
-4. 确认协议和计算预算后，设置 `approved` 为 `true`。先用小规模实验校验接口。每次改变目标或评测口径时，建议新开一块田以保留可比历史。
+4. 确认协议和计算预算后，设置 `approved` 为 `true`。先用小规模实验校验接口。同一问题更换目标或评测口径时，可以在管理台创建新阶段。独立问题请另开一块田。
 
 有现成候选时，放到本田的 `lab/ideas/trial/`，下列命令可以离线跑一次。没有现成方案时，由授权的自动会话提出第一版。
 
