@@ -46,9 +46,9 @@ if not worker:
     except OSError:
         pass
     else:
-        raise RuntimeError("expected Codex network restrictions")
+        raise RuntimeError("expected adapter network restrictions")
     print(
-        "Codex commands: input and history read-only, ideas and exchange writable, private files hidden, network blocked"
+        "Agent commands: input and history read-only, ideas and exchange writable, private files hidden, network blocked"
     )
 else:
     assert not os.access("/project/lab/ideas", os.W_OK)

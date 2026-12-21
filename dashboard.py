@@ -6,6 +6,7 @@ import json
 import os
 import re
 import stat
+import sys
 import threading
 import time
 import uuid
@@ -65,6 +66,13 @@ def runfiles(root):
             if p.is_file():
                 names.append(p.relative_to(root).as_posix())
     return sorted(names)
+
+
+def connected(field):
+    try:
+        return time.time() - (field / ".farm/mcp.active").stat().st_mtime < 15
+    except FileNotFoundError:
+        return False
 
 
 def history(field, active=False):
@@ -188,8 +196,10 @@ class Farm:
                 if j["status"] in ("running", "queued") and f.name not in self.active:
                     j["status"] = "interrupted"
                 jobs.append(j)
+        mcp = connected(f)
         data = {
             "id": f.name,
+            "mcp": mcp,
             "name": t["name"],
             "task": t,
             "archive": False,
@@ -202,7 +212,7 @@ class Farm:
                 }
                 for s in stages
             ],
-            "runs": history(f, f.name in self.active),
+            "runs": history(f, mcp or f.name in self.active),
             "files": self.files(f),
             "jobs": jobs,
             "active": self.active.get(f.name),
@@ -258,6 +268,7 @@ class Farm:
 
     def advance(self, f, p):
         require(f.name not in self.active, "请在批次结束后切换阶段")
+        require(not connected(f), "请先关闭外部 MCP 提交连接")
         task = read(f / "task.json")
         i = task["stage"]["id"]
         require(p["stage"] == i and task["approved"], "请先完成当前阶段或刷新页面")
@@ -300,6 +311,7 @@ class Farm:
             f = self.field(key)
             t = read(f / "task.json")
             if mode != "doctor":
+                require(not connected(f), "请先关闭外部 MCP 提交连接")
                 require(p.get("confirm") is True, "需要明确批准")
                 ready(t, (f / "engine/evaluate.py").read_text(encoding="utf8"))
             if mode == "test-queue":
@@ -382,6 +394,19 @@ class Farm:
             if route == "launch":
                 return self.launch(p)
             f = self.field(p["id"])
+            if route == "mcp":
+                task = read(f / "task.json")
+                require(p["stage"] == task["stage"]["id"], "阶段已切换，请刷新")
+                args = [str(init.ROOT / "ideafarm.py"), "mcp", str(f)]
+                if p.get("submit") is True:
+                    require(f.name not in self.active, "请等待本田批次结束")
+                    ready(task, (f / "engine/evaluate.py").read_text(encoding="utf8"))
+                    if not task["approved"]:
+                        require(p.get("confirm") is True, "请先确认当前阶段与预算")
+                        task["approved"] = True
+                        write(f / "task.json", task)
+                    args.append("--allow-submit")
+                return {"mcpServers": {"idea-farm-" + f.name: {"command": sys.executable, "args": args}}}
             if route == "pause":
                 require(f.name in self.active, "本批已结束")
                 self.paused.add(f.name)

@@ -20,9 +20,9 @@ def create(directory, example=None):
         (out / subdir).mkdir(parents=True)
     for rel in (
         "dispatch.py",
+        "mcp_server.py",
         "field.ps1",
         "launch.sh",
-        "session.toml",
         "task.json",
         "lab/AGENTS.md",
         "engine/evaluate.py",
@@ -33,6 +33,10 @@ def create(directory, example=None):
         "engine/submit.py",
     ):
         shutil.copyfile(ROOT / "runtime" / rel, out / rel)
+    (out / "adapters").mkdir()
+    for path in (ROOT / "runtime/adapters").glob("*"):
+        if path.suffix in (".py", ".toml"):
+            shutil.copyfile(path, out / "adapters" / path.name)
     if example:
         # Copy only the named source files. Never import a local data directory.
         src = ROOT / "examples" / example

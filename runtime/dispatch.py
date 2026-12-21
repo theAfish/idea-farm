@@ -1,6 +1,7 @@
 """Trusted launcher. Never import or evaluate a candidate in this process."""
 
 import ast
+import importlib.util
 import json
 import os
 import re
@@ -8,25 +9,23 @@ import stat
 import subprocess as sp
 import sys
 import tempfile
+import threading
 import time
+from contextlib import contextmanager, nullcontext
 from pathlib import Path
 
-root = Path(__file__).resolve().parent
+runtime = Path(__file__).resolve().parent
+# The repository launcher can also bridge existing field snapshots.
+root = Path.cwd() if sys.argv[1:2] == ["mcp"] else runtime
 os.chdir(root)
-home = Path.home()
+if (root / "task.json").is_symlink():
+    sys.exit("Expected a local task.json file")
 task = json.loads((root / "task.json").read_text(encoding="utf8"))
-model_flags = [
-    "-c",
-    "model=" + json.dumps(os.getenv("IDEA_FARM_MODEL", "gpt-6.3-astra")),
-    "-c",
-    "model_reasoning_effort=" + json.dumps(os.getenv("IDEA_FARM_EFFORT", "xhigh")),
-]
-research_cli = Path(os.environ.get("IDEA_FARM_CLI", home / ".local/bin/codex"))
 python = "/usr/bin/python3"
 python_mount = []
 if os.environ.get("IDEA_FARM_ENV"):
     env = Path(os.environ["IDEA_FARM_ENV"]).resolve(strict=True)
-    if env in (Path("/"), home, Path("/mnt")) or not (env / "bin/python").is_file():
+    if env in (Path("/"), Path.home(), Path("/mnt")) or not (env / "bin/python").is_file():
         sys.exit("Use a dedicated Python environment")
     python = "/opt/env/bin/python"
     python_mount = ["--ro-bind", str(env), "/opt/env"]
@@ -172,6 +171,8 @@ def run_one(q, req, allowed):
         req.unlink()
         if not allowed:
             raise ValueError("Session job limit reached. Summarize and stop.")
+        if json.loads((root / "task.json").read_text(encoding="utf8")) != task:
+            raise ValueError("Field configuration has changed. Reconnect before submitting.")
         cmd = worker_command(args)
         path = root / ".farm" / "attempts" / (args[1] + ".json")
         path.parent.mkdir(exist_ok=True, parents=True)
@@ -195,100 +196,53 @@ def run_one(q, req, allowed):
     os.replace(f.name, req.with_suffix(".reply"))
 
 
+def adapter_command(mode, args, box, remaining):
+    name = os.getenv("IDEA_FARM_ADAPTER", "codex")
+    if not re.fullmatch("[a-zA-Z][a-zA-Z0-9_]*", name):
+        sys.exit("Invalid adapter name")
+    source = runtime / "adapters" / (name + ".py")
+    if not source.is_file():
+        sys.exit(f"Missing local adapter: {name}")
+    spec = importlib.util.spec_from_file_location("field_adapter", source)
+    adapter = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(adapter)
+    prompt = (
+        " ".join(args)
+        or "Continue this field according to task.json and the latest ledger. Record evidence and stop within budget."
+    )
+    prompt = f"Read AGENTS.md first. At most {remaining} submissions this session. " + prompt
+    client = adapter.command(mode, prompt, box.copy(), python, root)
+    if mode == "check-isolation":
+        return None
+    if not client or client[: len(box)] != box:
+        sys.exit("Adapter must use the supplied sandbox")
+    return client
+
+
 def session(mode, args, q):
-    if not research_cli.is_file():
-        sys.exit("Set IDEA_FARM_CLI to a native Linux Codex executable")
-    cli = research_cli.resolve(strict=True)
-    with cli.open("rb") as stream:
-        native = stream.read(4) == b"\x7fELF"
-    if not native:
-        sys.exit("Set IDEA_FARM_CLI to the native Linux codex binary")
     remaining = task["max_jobs"]
-    tools = ro(cli, "/opt/cli/codex")
-    helper = cli.with_name("codex-code-mode-host")
-    if helper.is_file():
-        tools += ro(helper, "/opt/cli/codex-code-mode-host")
-    box = common + [
-        *tools,
-        "--dir",
-        "/session",
-        "--symlink",
-        "/opt/cli/codex",
-        "/opt/bin/codex-linux-sandbox",
-        "--symlink",
-        "/opt/cli/codex",
-        "/opt/bin/apply_patch",
-        "--bind",
-        str(root / "lab/ideas"),
-        "/project/lab/ideas",
-        "--bind",
-        str(q),
-        "/project/exchange",
-        *ro(root / "session.toml", "/session/config.toml"),
-        "--setenv",
-        "CODEX_HOME",
-        "/session",
-    ]
-    test = ["--", "/opt/cli/codex", "sandbox", "-P", "research", "--", python]
-    probe_box = box + ro(root / "session.toml", "/session/auth.json")
-    if sp.call(probe_box + test + ["/project/engine/probe.py"]):
-        sys.exit("Codex sandbox check failed; no model session started.")
-    if mode != "check-isolation" and sp.call(gpu + ["--", python, "/project/engine/probe.py", "worker"]):
-        sys.exit("Offline worker check failed")
-    if mode in ("doctor", "check-isolation"):
-        probe = sp.run(
-            box + ["--", "/opt/cli/codex", *model_flags, "debug", "prompt-input", "check"],
-            capture_output=True,
-            check=False,
-        )
-        if probe.returncode or b"Idea Farm" not in probe.stdout:
-            sys.exit(
-                "Could not confirm Codex loaded the lab instructions. "
-                + probe.stderr.decode(errors="replace")[-500:]
-            )
-        print("Codex CLI loaded Idea Farm instructions without login or network", flush=True)
-        return 0
+    box = common + ["--bind", str(q), "/project/exchange"]
     if mode == "test-queue":
-        client = box + test + ["/project/engine/submit.py", *args]
+        client = box + ["--", python, "/project/engine/submit.py", *args]
     else:
-        auth = home / ".codex/auth.json"
-        if not auth.is_file():
-            sys.exit("WSL Codex login required")
-        # Only the CLI's outer process needs the login and model connection.
-        # The command profile denies auth.json and disables network. No host home or Windows disk is mounted.
-        client = box + [
-            "--share-net",
-            *ro("/etc/ssl/certs", "/etc/ssl/certs"),
-            *ro("/etc/resolv.conf", "/etc/resolv.conf"),
-            *ro("/etc/hosts", "/etc/hosts"),
-            *ro("/etc/nsswitch.conf", "/etc/nsswitch.conf"),
-            *ro(auth, "/session/auth.json"),
-            "--setenv",
-            "TERM",
-            os.environ.get("TERM", "xterm-256color"),
-            "--",
-            "/opt/cli/codex",
-            "--strict-config",
-            "-a",
-            "never",
-            *model_flags,
-        ]
-        if mode == "auto":
-            client += ["exec", "--ephemeral", "--skip-git-repo-check", "--ignore-rules"]
+        box += ["--bind", str(root / "lab/ideas"), "/project/lab/ideas"]
+        if mode == "mcp":
+            client = box + bridge_command(args)
         else:
-            client += ["--no-daemon"]
-        prompt = (
-            " ".join(args)
-            or "Continue this field according to task.json and the latest ledger. Record evidence and stop within budget."
-        )
-        client += [f"Read AGENTS.md first. At most {remaining} submissions this session. " + prompt]
+            client = adapter_command(mode, args, box, remaining)
+            if mode == "check-isolation":
+                return 0
     with sp.Popen(client) as process:
         try:
-            while process.poll() is None:
+            while True:
+                # Drain the last atomic submission even if the client has just disconnected.
+                disconnected = process.poll() is not None
                 for req in q.glob("*.job"):
                     if re.fullmatch("[0-9a-f]{32}\\.job", req.name):
                         run_one(q, req, remaining > 0)
                         remaining -= 1
+                if disconnected:
+                    break
                 time.sleep(0.2)
         finally:
             if process.poll() is None:
@@ -296,36 +250,82 @@ def session(mode, args, q):
         return process.wait()
 
 
+def bridge_command(args):
+    return ro(runtime / "mcp_server.py", "/opt/field_mcp.py") + [
+        "--",
+        "/usr/bin/python3",
+        "-I",
+        "-B",
+        "/opt/field_mcp.py",
+        *args,
+    ]
+
+
+def probe(box):
+    code = sp.call(
+        box + ["--", python, "/project/engine/probe.py", "worker"], stdin=sp.DEVNULL, stdout=sys.stderr
+    )
+    if code:
+        sys.exit("Offline worker check failed")
+
+
+@contextmanager
+def dashboard_connection():
+    # Windows cannot inspect the WSL flock. Advertise the writer to the UI
+    # while the dispatcher holds it, with expiry if a process is killed.
+    marker = root / ".farm/mcp.active"
+    if not (root / ".farm/managed").is_file():
+        yield
+        return
+    stop = threading.Event()
+
+    def heartbeat():
+        while not stop.wait(3):
+            marker.touch()
+
+    marker.touch()
+    thread = threading.Thread(target=heartbeat, daemon=True)
+    thread.start()
+    try:
+        yield
+    finally:
+        stop.set()
+        thread.join()
+        marker.unlink(missing_ok=True)
+
+
 if __name__ == "__main__":
-    if sys.argv[1:] == ["status"]:
-        sys.exit(sp.call(common + ["--", python, "/project/engine/status.py"]))
     import fcntl
 
+    mode = sys.argv[1] if len(sys.argv) > 1 else "doctor"
+    args = sys.argv[2:]
+    if mode == "status":
+        sys.exit(sp.call(common + ["--", python, "/project/engine/status.py"]))
+    if mode in ("doctor", "worker-check"):
+        probe(gpu)
+        sys.exit(0)
+    if mode == "mcp":
+        if not args:
+            # A read-only connection never reserves the experiment queue.
+            sys.exit(sp.call(common + bridge_command([])))
+        if not (root / "engine/evaluate.py").is_file():
+            sys.exit("MCP submissions require the standard directory-based evaluator")
+        if args != ["--allow-submit"]:
+            sys.exit("Usage: mcp [--allow-submit]")
+    if mode not in ("mcp", "auto", "interactive", "test-queue", "run", "check-isolation"):
+        sys.exit(
+            "Modes: status | doctor | check-isolation | run | auto | interactive | test-queue | mcp"
+        )
     with open(root / ".dispatch.lock", "a") as lock:
         try:
             fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         except BlockingIOError:
             sys.exit("A dispatcher is already active in this workspace")
-        mode = sys.argv[1] if len(sys.argv) > 1 else "doctor"
-        args = sys.argv[2:]
-        if mode in ("auto", "interactive", "test-queue", "run"):
+        if mode != "check-isolation":
             require_ready()
+            probe(gpu)
         if mode == "run":
-            if sp.call(gpu + ["--", python, "/project/engine/probe.py", "worker"]):
-                sys.exit("Offline worker check failed")
             sys.exit(sp.call(worker_command(args), timeout=task["job_seconds"]))
-        if mode not in (
-            "auto",
-            "interactive",
-            "doctor",
-            "check-isolation",
-            "test-queue",
-            "worker-check",
-        ):
-            sys.exit(
-                "Modes: status | worker-check | doctor | check-isolation | run --name ID ... | auto [instruction] | interactive [instruction] | test-queue --name ID ..."
-            )
-        if mode == "worker-check":
-            sys.exit(sp.call(gpu + ["--", python, "/project/engine/probe.py", "worker"]))
-        with tempfile.TemporaryDirectory(prefix="idea-farm-", dir="/tmp") as temp:
+        indicator = dashboard_connection() if mode == "mcp" else nullcontext()
+        with indicator, tempfile.TemporaryDirectory(prefix="idea-farm-", dir="/tmp") as temp:
             sys.exit(session(mode, args, Path(temp)))

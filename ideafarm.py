@@ -108,10 +108,40 @@ def batch(opts, fields):
     return int(bool(failed))
 
 
+def serve(folder, writable):
+    # Keep stdin/stdout dedicated to MCP. The trusted broker runs from the
+    # installed checkout, so fields created before MCP can use their old engine.
+    folder = folder.resolve(strict=True)
+    if not (folder / "task.json").is_file():
+        raise ValueError(f"Not a field: {folder}")
+    entry = str(init.ROOT / "runtime/dispatch.py")
+    args = ["mcp"] + (["--allow-submit"] if writable else [])
+    python = ["/usr/bin/python3", "-I", "-B"]
+    if os.name == "nt":
+        wsl = ["wsl.exe", "-d", "Ubuntu", "--exec"]
+        entry = (
+            subprocess.check_output(
+                wsl + ["wslpath", "-u", Path(entry).as_posix()], stdin=subprocess.DEVNULL
+            )
+            .decode()
+            .strip()
+        )
+        return subprocess.call(wsl + python + [entry, *args], cwd=folder)
+    os.chdir(folder)
+    os.execv(python[0], python + [entry, *args])
+
+
 def main():
     p = argparse.ArgumentParser(prog="ideafarm", description=__doc__)
     commands = p.add_subparsers(dest="action", required=True)
     init.arguments(commands.add_parser("new", help="Create an independent draft field"))
+    mcp = commands.add_parser("mcp", help="Serve one field to a local MCP client over stdio")
+    mcp.add_argument("field", type=Path)
+    mcp.add_argument(
+        "--allow-submit",
+        action="store_true",
+        help="Enable proposals, submissions and notes in an approved field",
+    )
     status = commands.add_parser("status", help="Show field state and completed reports")
     status.add_argument("fields", nargs="+", type=Path)
     run = commands.add_parser("batch", help="Run one or more fields in rounds")
@@ -122,6 +152,8 @@ def main():
     run.add_argument("--idea", help="Name of a prepared candidate in each field for test-queue")
     opts = p.parse_args()
     try:
+        if opts.action == "mcp":
+            return serve(opts.field, opts.allow_submit)
         if opts.action == "new":
             print(init.create(opts.directory, opts.example))
             return 0

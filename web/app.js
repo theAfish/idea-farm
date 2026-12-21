@@ -97,13 +97,14 @@ async function api(action, data = {}, headers = {}) {
 function status(x) {
   const a = x.active;
   if (a && a.state !== "finished") return a.state === "running" ? "运行中" : "排队中";
+  if (x.mcp) return x.runs.some((r) => r.status === "running") ? "实验中 · MCP" : "MCP 已连接";
   if (x.archive) return "只读档案";
   if (x.jobs[0]?.status === "failed") return "运行失败";
   if (x.task.approved) return "已封存";
   return "草稿";
 }
 const badge = (x) =>
-  tag(status(x), x.archive ? "" : x.active ? "green" : status(x) === "运行失败" ? "red" : "amber");
+  tag(status(x), x.archive ? "" : x.active || x.mcp ? "green" : status(x) === "运行失败" ? "red" : "amber");
 const completed = (x) => x.runs.filter((r) => r.status === "done");
 const logo = (x) =>
   `<div class="symbol ${x.archive ? "archive" : ""}">${icon(x.archive ? "molecule" : "sprout")}</div>`;
@@ -138,7 +139,8 @@ function fieldCard(x) {
 function fields() {
   const list = state.fields.filter(
     (x) =>
-      (filter === "all" || (filter === "archive" ? x.archive : filter === "live" ? x.active : !x.archive)) &&
+      (filter === "all" ||
+        (filter === "archive" ? x.archive : filter === "live" ? x.active || x.mcp : !x.archive)) &&
       (x.name + " " + x.task.goal).toLowerCase().includes(query.toLowerCase()),
   );
   $("fields").innerHTML =
@@ -151,7 +153,7 @@ function fields() {
 }
 function home() {
   const created = state.fields.filter((x) => !x.archive);
-  page.innerHTML = `<section class="hero"><div class="eyebrow">IDEA FARM</div><h1>我的农场</h1><p><span><strong>${state.fields.length}</strong> 块研究田</span><span><strong>${created.filter((x) => x.active?.state === "running").length}</strong> 运行中</span><span><strong>${state.fields.reduce((s, x) => s + completed(x).length, 0)}</strong> 份评测</span></p>
+  page.innerHTML = `<section class="hero"><div class="eyebrow">IDEA FARM</div><h1>我的农场</h1><p><span><strong>${state.fields.length}</strong> 块研究田</span><span><strong>${created.filter((x) => x.active?.state === "running" || (x.mcp && x.runs.some((r) => r.status === "running"))).length}</strong> 运行中</span><span><strong>${state.fields.reduce((s, x) => s + completed(x).length, 0)}</strong> 份评测</span></p>
  <div class="flex">${btn("new", "新建研究田", "plus", "primary")}${btn("batch", "批量运行", "batch")}</div></section>
  <div class="bar"><h2>研究田<span>${state.fields.length}</span></h2><div class="tools"><div class="search">${icon("search")}<input id="search" placeholder="搜索研究田" value="${h(query)}"></div>
  <select id="filter" aria-label="状态筛选">${opts(
@@ -368,7 +370,7 @@ function guide() {
     ],
     [
       "03　先做自检",
-      "环境自检检查 WSL、Bubblewrap、Codex 权限与离线工作进程，既不训练也不调用模型。若已有候选，可在 lab/ideas/ 下建立候选目录，再选择离线实验。自动演化模式则由 Codex 根据本田协议创建候选。",
+      "环境自检检查 Bubblewrap 和离线工作进程，不调用模型。可在 lab/ideas/ 下放入候选目录，选择离线实验。若使用自己的 Agent，在田内点「接入 MCP」复制本机配置。自动演化使用本地适配器，默认是 Codex。",
     ],
     [
       "04　分批演化",
@@ -413,7 +415,7 @@ function params() {
   $("params").innerHTML =
     `<div class="in">${txt("parallel", "同时运行的田数", 1, "number", "min=1 max=16")}${m === "auto" ? txt("rounds", "轮数", 1, "number", "min=1 max=100") : ""}</div>
  ${m === "test-queue" ? txt("idea", "各田 lab/ideas 下已备好的候选目录名") : ""}
- <div class="notice ${m === "auto" ? "warn" : ""}">${m === "auto" ? "使用联网的 Codex 会话，模型可能收到本田材料并消耗额度。轮数和提交次数不限制会话总时长或费用。" : m === "doctor" ? "只测试隔离与依赖，不启动模型或训练。" : "每田提交一次已准备好的方案，使用离线工作进程。"}</div>
+ <div class="notice ${m === "auto" ? "warn" : ""}">${m === "auto" ? "使用本地适配器（默认 Codex），模型可能收到本田材料并消耗额度。轮数和提交次数不限制会话总时长或费用。" : m === "doctor" ? "只测试隔离与依赖，不启动模型或训练。" : "每田提交一次已准备好的方案，使用离线工作进程。"}</div>
  ${m !== "doctor" ? '<label class="flex"><input id="confirm" type="checkbox">已检查输入和程序，批准运行并封存所选田的当前阶段</label>' : ""}`;
 }
 async function editable() {
@@ -432,6 +434,7 @@ async function editable() {
 }
 function nextModal(id) {
   if (f.active) throw Error("请等当前批次结束再切换阶段");
+  if (f.mcp) throw Error("请先关闭外部 MCP 提交连接");
   if (!f.task.approved) throw Error("当前阶段仍是草稿，请先完成设置并运行实验");
   modal(
     "新增培养阶段",
@@ -508,7 +511,7 @@ async function refresh(force = false) {
     }
 
     page.innerHTML = `<a href="#home" class="back">${icon("back")} 返回农场</a><div class="row"><div class="cell">${logo(f)}<div><div class="flex"><h1 class="break">${h(f.name)}</h1>${badge(f)}</div><p class="muted">${h(f.task.goal || "尚未设置目标")}</p></div></div>
-  ${f.archive ? "" : f.active ? btn("pause", f.paused ? "已申请暂停" : "本轮后暂停") : btn("batch", "运行", "play", "primary", f.id)}</div>
+  ${f.archive ? "" : `<div class="flex">${btn("mcp", "接入 MCP", "code")}${f.active ? btn("pause", f.paused ? "已申请暂停" : "本轮后暂停") : f.mcp ? "" : btn("batch", "运行", "play", "primary", f.id)}</div>`}</div>
   ${progress(f)}
   <div class="tabs">${links.map(([id, l, k]) => btn("tab", l, k, "tab " + (id === tab ? "on" : ""), id)).join("")}</div>
   ${{ results, phases: stages, settings, files: assets, logs: () => jobs(f) }[tab]()}`;
@@ -540,11 +543,53 @@ const go = (s) => {
   dialog.close();
   location.hash = s;
 };
+async function connection(submit = false) {
+  const task = f.task;
+  const config = await api("mcp", {
+    id: f.id,
+    stage: task.stage.id,
+    submit,
+    confirm: $("approveMcp")?.checked,
+  });
+  const action = f.active
+    ? ""
+    : submit
+      ? btn("mcp", "查看只读配置")
+      : btn("mcpWrite", task.approved ? "生成提交配置" : "批准并生成提交配置");
+  modal(
+    submit ? "接入 MCP · 可提交" : "接入 MCP · 只读",
+    `<p class="pad break">${h(f.name)} · ${h(task.stage.title)}</p>
+    <p class="muted">在本机客户端添加 stdio 服务。可复制整段 JSON，也可单独填写 command 和 args。连接后先调用 field_context。</p>
+    <pre id="mcpConfig">${h(JSON.stringify(config, null, 2))}</pre>
+    <p class="notice">仅接入本田。模型可能收到田内资料。请关闭外部 Agent 的宿主终端和其他文件工具，隐藏评测应保存在田外。</p>
+    ${
+      f.active
+        ? "批次运行期间仅提供只读配置。"
+        : `<p class="pad">提交连接可新增方案、追加笔记并运行实验。每次连接最多 ${task.max_jobs} 次，每次 ${task.job_seconds} 秒。切换阶段前请断开连接。</p>
+    ${!task.approved && !submit ? '<label class="flex"><input id="approveMcp" type="checkbox">已核对资料、评测程序和预算，同意封存当前阶段。生成配置不会启动模型。</label>' : ""}`
+    }`,
+    action + btn("copyMcp", "复制配置", "code", "primary"),
+    true,
+  );
+}
 async function click(el) {
   const v = el.dataset.v,
     a = el.dataset.do;
-  if (dirty && ["batch", "tab", "next", "open"].includes(a)) throw Error("设置有改动，请先保存");
+  if (dirty && ["batch", "tab", "next", "open", "mcp"].includes(a)) throw Error("设置有改动，请先保存");
   switch (a) {
+    case "mcp":
+      if (busy) throw Error("请等待资料上传完成");
+      await connection();
+      break;
+    case "mcpWrite":
+      if (!f.task.approved && !$("approveMcp")?.checked) throw Error("请核对当前协议和预算后勾选批准");
+      await connection(true);
+      await refresh(true);
+      break;
+    case "copyMcp":
+      await navigator.clipboard.writeText($("mcpConfig").textContent);
+      el.textContent = "已复制";
+      break;
     case "info":
       modal(
         "本机存储",
