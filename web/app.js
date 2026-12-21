@@ -113,7 +113,12 @@ const progress = (x) =>
     ? `<div class="track"><div style="width:${(100 * (x.active.round - (x.active.state === "running" ? 1 : 0))) / x.active.total}%"></div></div><small>${x.paused ? "本轮后暂停 · " : ""}${h(modes[x.active.mode])} · 第 ${x.active.round} / ${x.active.total} 轮</small>`
     : "";
 const hi = (x) => x.runs.find((r) => r.id === x.highlight) || completed(x).at(-1);
-const modes = { doctor: "环境自检", auto: "自动演化", "test-queue": "离线实验" };
+const modes = {
+  doctor: "环境自检",
+  "check-isolation": "Agent 隔离自检",
+  auto: "自动演化 · 托管 Agent",
+  "test-queue": "离线实验",
+};
 function fieldCard(x) {
   let r = hi(x),
     m = r?.metrics || {},
@@ -356,7 +361,7 @@ function jobs(x) {
   const rows = (x ? [x] : state.fields)
     .flatMap((y) => y.jobs.map((j) => ({ ...j, field: y })))
     .sort((a, b) => b.start - a.start);
-  return `<div class="row"><h2>运行记录</h2>${btn("batch", "运行批次", "batch", "primary", x?.id || "")}</div><div class="card top">${rows.map((j) => `<div class="row job"><div><div class="flex"><b>${h(j.field.name)}</b>${tag(modes[j.mode])}${tag({ running: "进行中", ok: "已退出", failed: "失败", interrupted: "服务中断" }[j.status], j.status === "failed" ? "red" : "green")}</div><small>${date(j.start)}　·　阶段 ${j.stage}　·　第 ${j.round} / ${j.total} 轮　${j.end ? " · " + Math.round(j.end - j.start) + " 秒" : ""}</small></div>${btn("log", "查看日志", "code", "mini", j.field.id + "|" + j.id)}</div>`).join("") || empty("还没有管理台运行记录", "自检、离线实验与自动演化的日志将保存在各自的田里。")}</div>`;
+  return `<div class="row"><h2>运行记录</h2>${btn("batch", "运行批次", "batch", "primary", x?.id || "")}</div><div class="card top">${rows.map((j) => `<div class="row job"><div><div class="flex"><b>${h(j.field.name)}</b>${tag(modes[j.mode])}${j.agent ? tag(j.agent.name) : ""}${tag({ running: "进行中", ok: "已退出", failed: "失败", interrupted: "服务中断" }[j.status], j.status === "failed" ? "red" : "green")}</div><small>${date(j.start)}　·　阶段 ${j.stage}　·　第 ${j.round} / ${j.total} 轮　${j.end ? " · " + Math.round(j.end - j.start) + " 秒" : ""}</small></div>${btn("log", "查看日志", "code", "mini", j.field.id + "|" + j.id)}</div>`).join("") || empty("还没有管理台运行记录", "自检、离线实验与自动演化的日志将保存在各自的田里。")}</div>`;
 }
 function guide() {
   return `<h1>使用指南</h1><p class="muted pad">一块田，研究一个问题。先定义什么算进展，再让 Agent 尝试不同的路径。</p>${[
@@ -370,7 +375,7 @@ function guide() {
     ],
     [
       "03　先做自检",
-      "环境自检检查 Bubblewrap 和离线工作进程，不调用模型。可在 lab/ideas/ 下放入候选目录，选择离线实验。若使用自己的 Agent，在田内点「接入 MCP」复制本机配置。自动演化使用本地适配器，默认是 Codex。",
+      "环境自检检查 Bubblewrap 和离线工作进程，不调用模型。可在 lab/ideas/ 下放入候选目录，选择离线实验。在「研究 Agent」设置启动命令和程序包，或选择内置 Codex。隔离自检通过后，选择自动演化。外部 MCP 客户端需要自行隔离。",
     ],
     [
       "04　分批演化",
@@ -403,7 +408,7 @@ function runModal(id) {
   }
   modal(
     "运行批次",
-    `<div class="label">选择研究田</div><div class="checklist">${fields.map((x) => `<label class="flex break"><input name="fid" type="checkbox" value="${x.id}" ${id === x.id || (!id && fields.length === 1) ? "checked" : ""}>${h(x.name)} <small>${h(x.task.stage.title)} · 每轮最多 ${x.task.max_jobs} 次</small></label>`).join("")}</div>
+    `<div class="label">选择研究田</div><div class="checklist">${fields.map((x) => `<label class="flex break"><input name="fid" type="checkbox" value="${x.id}" ${id === x.id || (!id && fields.length === 1) ? "checked" : ""}>${h(x.name)} <small>${h(x.task.stage.title)} · ${x.agent ? h(x.agent.name) + " · " + h(x.agent.access) : "未配置 Agent"} · 每轮最多 ${x.task.max_jobs} 次</small></label>`).join("")}</div>
  <label class="label" for="mode">运行模式</label><select id="mode" style="width:100%">${opts(Object.entries(modes), "doctor")}</select>
  <div id="params"></div>`,
     btn("launch", "确认运行", "play", "primary"),
@@ -415,8 +420,8 @@ function params() {
   $("params").innerHTML =
     `<div class="in">${txt("parallel", "同时运行的田数", 1, "number", "min=1 max=16")}${m === "auto" ? txt("rounds", "轮数", 1, "number", "min=1 max=100") : ""}</div>
  ${m === "test-queue" ? txt("idea", "各田 lab/ideas 下已备好的候选目录名") : ""}
- <div class="notice ${m === "auto" ? "warn" : ""}">${m === "auto" ? "使用本地适配器（默认 Codex），模型可能收到本田材料并消耗额度。轮数和提交次数不限制会话总时长或费用。" : m === "doctor" ? "只测试隔离与依赖，不启动模型或训练。" : "每田提交一次已准备好的方案，使用离线工作进程。"}</div>
- ${m !== "doctor" ? '<label class="flex"><input id="confirm" type="checkbox">已检查输入和程序，批准运行并封存所选田的当前阶段</label>' : ""}`;
+ <div class="notice ${m === "auto" ? "warn" : ""}">${m === "auto" ? "由农场在各田沙箱中启动已配置的 Agent。代理或 Codex 可能向模型发送本田材料并消耗额度。轮数和提交次数不限制会话总时长或费用。" : m === "check-isolation" ? "检查本田 Agent 的沙箱、程序路径与代理通道，不调用模型。" : m === "doctor" ? "只测试隔离与依赖，不启动模型或训练。" : "每田提交一次已准备好的方案，使用离线工作进程。"}</div>
+ ${!["doctor", "check-isolation"].includes(m) ? '<label class="flex"><input id="confirm" type="checkbox">已检查输入和程序，批准运行并封存所选田的当前阶段</label>' : ""}`;
 }
 async function editable() {
   const id = $("base").value;
@@ -455,6 +460,90 @@ function nextModal(id) {
     btn("advance", "建立新阶段", "plus", "primary"),
   );
 }
+function agentPage(profile = config.profile || {}) {
+  const codex = profile.kind === "codex",
+    locked = f?.active || f?.mcp;
+  const title = f ? "本田研究 Agent" : "研究 Agent";
+  return `<div class="row"><div><h2>${title}</h2><p class="muted pad">${f ? "只影响本田之后的自动演化。" : "新田会复制本机默认配置，已有田保持原来的设置。"}</p></div>
+  <div class="flex">${tag("Idea Farm 托管", "green")}<span id="agentStatus">${profile.name ? tag(profile.name) : tag("待配置", "amber")}</span></div></div>
+  <div class="agent-layout top">
+  <fieldset class="card agent-form" id="agentForm" ${locked ? "disabled" : ""}>
+    <div class="row"><h3>启动配置</h3><div class="flex">${f && config.saved ? btn("reuseAgent", "使用本机默认", "", "flat mini") : ""}<label class="link">导入 JSON<input type="file" accept=".json" hidden id="agentImport"></label>${btn("exportAgent", "导出 JSON", "", "flat mini")}</div></div>
+    <div class="in"><div><label for="agentType" class="label">运行方式</label><select id="agentType">${opts(
+      [
+        ["command", "通用 Linux 命令"],
+        ["codex", "内置 Codex · 本机登录"],
+      ],
+      codex ? "codex" : "command",
+    )}</select></div>
+    <div>${txt("agentName", "Agent 名称", profile.name || "", "text", 'maxlength="128" placeholder="给 Agent 起个名字"')}</div></div>
+    <div id="genericFields" ${codex ? "hidden" : ""}>
+    ${area("agentCommand", "启动命令 · 每行一个参数", (profile.command || []).join("\n"), 4, 'class="code" spellcheck="false" placeholder="/usr/bin/python3&#10;/opt/harness/agent.py&#10;{prompt}"')}
+    <small>直接传参，不经过 Shell。可用 {prompt}、{model}、{base_url}。不要填写密钥。</small>
+    <label class="flex top"><input type="checkbox" id="agentStdin" ${profile.stdin ? "checked" : ""}>通过标准输入传入本轮任务</label>
+    <div class="in"><div>${txt("agentBundle", "程序包别名（可选）", profile.bundle, "text", 'placeholder="如 my-agent"')}</div>
+    <div>${txt("agentProvider", "模型代理别名（留空离线）", profile.provider, "text", 'placeholder="如 LAB"')}</div></div>
+    </div>
+    <div class="in"><div>${txt("agentModel", "模型（可选）", profile.model, "text", 'placeholder="使用程序默认模型"')}</div>
+    <div id="agentEffortWrap" ${codex ? "" : "hidden"}><label for="agentEffort" class="label">推理强度</label><select id="agentEffort">${opts([["", "使用本机默认"], ...["minimal", "low", "medium", "high", "xhigh"].map((x) => [x, x])], profile.effort || "")}</select></div></div>
+    ${f ? '<label class="flex top"><input id="agentRemember" type="checkbox">同时用作新田默认配置</label>' : ""}
+    <div id="agentReport" aria-live="polite"></div>
+    <div class="foot">${btn("testAgent", "隔离自检", "check")}${btn("saveAgent", f ? "保存到本田" : "保存为新田默认", "check", "primary")}</div>
+  </fieldset>
+  <aside class="agent-side"><section class="card"><div class="eyebrow">MANAGED</div><h3 class="top">沙箱权限</h3>
+    <div class="row line"><span>本田资料、协议和历史</span>${tag("只读")}</div>
+    <div class="row line"><span>方案与实验队列</span>${tag("可写", "green")}</div>
+    <div class="row line"><span>用户主目录与其他田</span>${tag("不挂载")}</div>
+    <div class="row line"><span>实验工作进程</span>${tag("独立离线")}</div>
+    <div id="agentAccess"></div>
+    <small>自检使用临时空白田，不启动自定义 Agent 或调用模型。隐藏测试与评分程序请独立保管。</small>
+    </section>
+    <section class="card"><h3>接入说明</h3><p class="pad muted" id="agentHelp"></p>
+    ${f ? btn("mcp", "外部 MCP 配置", "code", "mini") : "<small>外部 MCP 在具体田内配置。外部客户端需自行隔离。</small>"}</section>
+  </aside></div>`;
+}
+function agentAccess() {
+  const codex = $("agentType").value === "codex";
+  $("genericFields").hidden = codex;
+  $("agentEffortWrap").hidden = !codex;
+  if (dirty) $("agentStatus").innerHTML = tag("未保存", "amber");
+  const alias = $("agentProvider").value.trim().toUpperCase();
+  $("agentAccess").innerHTML = codex
+    ? '<p class="notice warn">兼容模式。农场隔离文件系统，Codex CLI 主进程可联网、读取登录凭据。内层研究命令另行禁网。</p>'
+    : alias
+      ? `<p class="notice">仅可访问 ${h(alias)} 模型代理。密钥由宿主持有，模型服务可能收到研究资料。</p>`
+      : '<p class="notice">离线运行。禁用外网，不传入宿主密钥。</p>';
+  $("agentHelp").textContent = codex
+    ? "使用 Linux 原生 Codex CLI 和本机登录状态。保存后在田内选择自动演化。"
+    : `Linux 程序放在 /usr 下，或将专用程序包放入 ~/.local/share/idea-farm/agents/${$("agentBundle").value.trim() || "包名"}/，沙箱内通过 /opt/harness 读取。${alias ? " 在启动管理台前设置 IDEA_FARM_" + alias + "_URL 和 IDEA_FARM_" + alias + "_KEY。" : " 使用在线模型请填写代理别名。"}`;
+}
+function agentProfile() {
+  const value = (id) => $(id).value.trim();
+  const p = { kind: value("agentType"), name: value("agentName"), model: value("agentModel") };
+  if (p.kind === "codex") p.effort = value("agentEffort");
+  else
+    Object.assign(p, {
+      command: value("agentCommand").split(/\r?\n/),
+      stdin: $("agentStdin").checked,
+      bundle: value("agentBundle"),
+      provider: value("agentProvider").toUpperCase(),
+    });
+  return p;
+}
+function editAgent(p) {
+  if (
+    !p ||
+    !["command", "codex"].includes(p.kind) ||
+    (p.kind === "command" &&
+      (!Array.isArray(p.command) || p.command.some((a) => typeof a !== "string" || /[\n\r]/.test(a))))
+  )
+    throw Error("请导入有效的 Agent 配置");
+  const wrapper = $("agentEditor");
+  wrapper.innerHTML = agentPage(p);
+  dirty = true;
+  agentAccess();
+}
+
 async function refresh(force = false) {
   const token = ++seq;
   const next = await api("state");
@@ -480,6 +569,7 @@ async function refresh(force = false) {
   route = f ? "home" : path;
   $("nav").innerHTML = [
     ["home", "我的农场", "home"],
+    ["agents", "研究 Agent", "code"],
     ["jobs", "运行记录", "clock"],
     ["guide", "使用指南", "book"],
   ]
@@ -490,7 +580,12 @@ async function refresh(force = false) {
   const scroll = page.querySelector(".scroll"),
     offset = scroll ? [scroll.scrollLeft, scroll.scrollTop] : null;
   if (!f) {
-    if (route === "jobs") page.innerHTML = jobs();
+    if (route === "agents") {
+      config = await api("agent");
+      if (token !== seq || dirty) return;
+      page.innerHTML = '<section id="agentEditor">' + agentPage() + "</section>";
+      agentAccess();
+    } else if (route === "jobs") page.innerHTML = jobs();
     else if (route === "guide") page.innerHTML = guide();
     else home();
   } else {
@@ -502,19 +597,25 @@ async function refresh(force = false) {
       links.push(
         ["settings", "阶段设置", "settings"],
         ["files", "数据与参考", "folder"],
+        ["agent", "研究 Agent", "code"],
         ["logs", "运行日志", "clock"],
       );
     tab = links.some((l) => l[0] === sub) ? sub : "results";
+    if (tab === "agent") {
+      config = await api("agent", { id: f.id });
+      if (token !== seq || dirty) return;
+    }
     if (tab === "settings") {
       config = await api("config", { id: f.id, stage: f.task.stage.id });
       if (token !== seq || dirty) return;
     }
 
     page.innerHTML = `<a href="#home" class="back">${icon("back")} 返回农场</a><div class="row"><div class="cell">${logo(f)}<div><div class="flex"><h1 class="break">${h(f.name)}</h1>${badge(f)}</div><p class="muted">${h(f.task.goal || "尚未设置目标")}</p></div></div>
-  ${f.archive ? "" : `<div class="flex">${btn("mcp", "接入 MCP", "code")}${f.active ? btn("pause", f.paused ? "已申请暂停" : "本轮后暂停") : f.mcp ? "" : btn("batch", "运行", "play", "primary", f.id)}</div>`}</div>
+  ${f.archive ? "" : `<div class="flex">${btn("tab", f.agent ? f.agent.name : "配置 Agent", "code", "", "agent")}${f.active ? btn("pause", f.paused ? "已申请暂停" : "本轮后暂停") : f.mcp ? "" : btn("batch", "运行", "play", "primary", f.id)}</div>`}</div>
   ${progress(f)}
   <div class="tabs">${links.map(([id, l, k]) => btn("tab", l, k, "tab " + (id === tab ? "on" : ""), id)).join("")}</div>
-  ${{ results, phases: stages, settings, files: assets, logs: () => jobs(f) }[tab]()}`;
+  ${{ results, phases: stages, settings, files: assets, agent: () => '<section id="agentEditor">' + agentPage() + "</section>", logs: () => jobs(f) }[tab]()}`;
+    if (tab === "agent") agentAccess();
   }
   if (!force && offset && page.querySelector(".scroll")) page.querySelector(".scroll").scrollTo(...offset);
 }
@@ -561,7 +662,7 @@ async function connection(submit = false) {
     `<p class="pad break">${h(f.name)} · ${h(task.stage.title)}</p>
     <p class="muted">在本机客户端添加 stdio 服务。可复制整段 JSON，也可单独填写 command 和 args。连接后先调用 field_context。</p>
     <pre id="mcpConfig">${h(JSON.stringify(config, null, 2))}</pre>
-    <p class="notice">仅接入本田。模型可能收到田内资料。请关闭外部 Agent 的宿主终端和其他文件工具，隐藏评测应保存在田外。</p>
+    <p class="notice">外部客户端不受农场沙箱约束。模型可能收到田内资料。请关闭外部 Agent 的宿主终端和其他文件工具，隐藏评测应保存在田外。</p>
     ${
       f.active
         ? "批次运行期间仅提供只读配置。"
@@ -577,6 +678,39 @@ async function click(el) {
     a = el.dataset.do;
   if (dirty && ["batch", "tab", "next", "open", "mcp"].includes(a)) throw Error("设置有改动，请先保存");
   switch (a) {
+    case "saveAgent":
+      await api("set-agent", { id: f?.id, profile: agentProfile(), remember: $("agentRemember")?.checked });
+      dirty = false;
+      await refresh(true);
+      notify(f ? "本田 Agent 已保存" : "新田默认 Agent 已保存");
+      break;
+    case "testAgent": {
+      const out = $("agentReport"),
+        before = JSON.stringify(agentProfile());
+      out.innerHTML = '<p class="notice">正在临时田检查沙箱…</p>';
+      try {
+        const result = await api("test-agent", { profile: agentProfile() });
+        if (before === JSON.stringify(agentProfile()))
+          out.innerHTML = `<p class="notice ${result.ok ? "" : "warn"}">${result.ok ? "隔离自检通过。未调用模型。" : "自检失败，请检查配置。"}</p><pre>${h(result.log)}</pre>`;
+      } catch (err) {
+        out.innerHTML = `<p class="notice warn">${h(err.message)}</p>`;
+      }
+      break;
+    }
+    case "reuseAgent":
+      editAgent(config.saved);
+      break;
+    case "exportAgent": {
+      const approved = await api("validate-agent", { profile: agentProfile() });
+      const link = document.createElement("a");
+      link.href = URL.createObjectURL(
+        new Blob([JSON.stringify(approved, null, 2)], { type: "application/json" }),
+      );
+      link.download = "idea-farm-agent.json";
+      link.click();
+      URL.revokeObjectURL(link.href);
+      break;
+    }
     case "mcp":
       if (busy) throw Error("请等待资料上传完成");
       await connection();
@@ -751,11 +885,22 @@ document.addEventListener("input", (e) => {
   if (e.target.id === "search") {
     query = e.target.value;
     fields();
+  } else if (e.target.closest("#agentForm")) {
+    if (e.target.id === "agentImport") return;
+    dirty = true;
+    $("agentReport").innerHTML = "";
+    agentAccess();
   } else if (page.contains(e.target) && f && tab === "settings") dirty = true;
 });
 document.addEventListener("change", async (e) => {
   try {
     const t = e.target;
+    if (t.id === "agentType") {
+      if (t.value === "codex" && !$("agentName").value) $("agentName").value = "Codex";
+      agentAccess();
+    }
+    if (t.id === "agentImport" && t.files[0])
+      editAgent(await api("validate-agent", { profile: JSON.parse(await t.files[0].text()) }));
     if (t.id === "mode") params();
     if (t.id === "locked" || t.id === "base") await editable();
     if (t.id === "filter") {

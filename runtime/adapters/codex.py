@@ -7,12 +7,6 @@ import sys
 from pathlib import Path
 
 home = Path.home()
-model_flags = [
-    "-c",
-    "model=" + json.dumps(os.getenv("IDEA_FARM_MODEL", "gpt-6.3-astra")),
-    "-c",
-    "model_reasoning_effort=" + json.dumps(os.getenv("IDEA_FARM_EFFORT", "xhigh")),
-]
 research_cli = Path(os.environ.get("IDEA_FARM_CLI", home / ".local/bin/codex"))
 
 
@@ -20,7 +14,14 @@ def ro(src, dst):
     return ["--ro-bind", str(src), dst]
 
 
-def command(mode, prompt, box, python, root):
+def command(mode, prompt, box, python, profile):
+    model_flags = [
+        "-c",
+        "model=" + json.dumps(profile.get("model") or os.getenv("IDEA_FARM_MODEL", "gpt-6.3-astra")),
+        "-c",
+        "model_reasoning_effort="
+        + json.dumps(profile.get("effort") or os.getenv("IDEA_FARM_EFFORT", "xhigh")),
+    ]
     if not research_cli.is_file():
         sys.exit("Set IDEA_FARM_CLI to a native Linux Codex executable")
     cli = research_cli.resolve(strict=True)
@@ -49,12 +50,13 @@ def command(mode, prompt, box, python, root):
     ]
     test = ["--", "/opt/cli/codex", "sandbox", "-P", "research", "--", python]
     probe_box = box + ro(Path(__file__).with_suffix(".toml"), "/session/auth.json")
-    if sp.call(probe_box + test + ["/project/engine/probe.py"]):
+    if sp.call(probe_box + test + ["/project/engine/probe.py"], env={}):
         sys.exit("Codex sandbox check failed; no model session started.")
     if mode == "check-isolation":
         probe = sp.run(
             box + ["--", "/opt/cli/codex", *model_flags, "debug", "prompt-input", "check"],
             capture_output=True,
+            env={},
             check=False,
         )
         if probe.returncode or b"Idea Farm" not in probe.stdout:

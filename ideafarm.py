@@ -10,6 +10,9 @@ from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
 from pathlib import Path
 
 import init
+from runtime import harness
+
+CHECKS = ("doctor", "check-isolation")
 
 
 def positive(text):
@@ -34,13 +37,56 @@ def read_fields(paths):
     return fields
 
 
-def launch(folder, args, log=None):
-    cmd = ["bash", "./launch.sh", *args]
+def linux_path(path):
+    if os.name != "nt":
+        return str(path)
+    return (
+        subprocess.check_output(
+            ["wsl.exe", "-d", "Ubuntu", "--exec", "wslpath", "-u", path.as_posix()],
+            stdin=subprocess.DEVNULL,
+        )
+        .decode()
+        .strip()
+    )
+
+
+def dispatcher(args, script="dispatch.py"):
+    # Never execute field-provided launch scripts or adapters on the host.
+    entry = linux_path(init.ROOT / "runtime" / script)
+    prefix = []
+    env = os.environ.copy()
     if os.name == "nt":
-        cmd = ["wsl.exe", "-d", "Ubuntu", "--", *cmd]
+        prefix = ["wsl.exe", "-d", "Ubuntu", "--exec"]
+        for key in os.environ:
+            if key.startswith("IDEA_FARM_") and key.endswith(
+                ("_KEY", "_URL", "_AGENTS", "_CLI", "_ENV", "_EFFORT", "_MODEL", "_ADAPTER")
+            ):
+                env["WSLENV"] = ":".join(filter(None, [env.get("WSLENV"), key]))
+    if script == "dispatch.py":
+        args = ["--field", *args]
+    return prefix + ["/usr/bin/python3", "-I", "-B", entry, *args], env
+
+
+def launch(folder, args, log=None):
+    cmd, env = dispatcher(args)
     return subprocess.run(
-        cmd, cwd=folder, stdin=subprocess.DEVNULL, stdout=log, stderr=subprocess.STDOUT, check=False
+        cmd,
+        cwd=folder,
+        env=env,
+        stdin=subprocess.DEVNULL,
+        stdout=log,
+        stderr=subprocess.STDOUT,
+        check=False,
     ).returncode
+
+
+def save_profile(folder, profile):
+    harness.validate(profile)
+    path = folder / harness.PROFILE
+    path.parent.mkdir(exist_ok=True)
+    tmp = path.with_name(uuid.uuid4().hex)
+    tmp.write_text(json.dumps(profile, indent=2, ensure_ascii=False), encoding="utf8")
+    tmp.replace(path)
 
 
 def schedule(fields, rounds, parallel, execute):
@@ -75,10 +121,13 @@ def schedule(fields, rounds, parallel, execute):
 
 def batch(opts, fields):
     batch_id = uuid.uuid4().hex[:12]
-    if opts.mode != "doctor":
+    if opts.mode not in CHECKS:
         drafts = [str(f) for f, c in fields.items() if c.get("approved") is not True]
         if drafts:
             raise ValueError("Draft fields cannot run: " + ", ".join(drafts))
+    if opts.mode in ("auto", "check-isolation"):
+        for f in fields:
+            harness.load(f)
     if (opts.mode == "test-queue") != bool(opts.idea):
         raise ValueError("Use --idea NAME exactly with --mode test-queue")
 
@@ -114,27 +163,31 @@ def serve(folder, writable):
     folder = folder.resolve(strict=True)
     if not (folder / "task.json").is_file():
         raise ValueError(f"Not a field: {folder}")
-    entry = str(init.ROOT / "runtime/dispatch.py")
-    args = ["mcp"] + (["--allow-submit"] if writable else [])
-    python = ["/usr/bin/python3", "-I", "-B"]
+    cmd, env = dispatcher(["mcp"] + (["--allow-submit"] if writable else []))
     if os.name == "nt":
-        wsl = ["wsl.exe", "-d", "Ubuntu", "--exec"]
-        entry = (
-            subprocess.check_output(
-                wsl + ["wslpath", "-u", Path(entry).as_posix()], stdin=subprocess.DEVNULL
-            )
-            .decode()
-            .strip()
-        )
-        return subprocess.call(wsl + python + [entry, *args], cwd=folder)
+        return subprocess.call(cmd, cwd=folder, env=env)
     os.chdir(folder)
-    os.execv(python[0], python + [entry, *args])
+    os.execve(cmd[0], cmd, env)
 
 
 def main():
     p = argparse.ArgumentParser(prog="ideafarm", description=__doc__)
     commands = p.add_subparsers(dest="action", required=True)
     init.arguments(commands.add_parser("new", help="Create an independent draft field"))
+    blind = commands.add_parser(
+        "blind", help="Evaluate a frozen model and score separately, outside all fields"
+    )
+    blind.add_argument("snapshot", type=Path)
+    blind.add_argument("--inputs", type=Path, required=True)
+    blind.add_argument("--judge", type=Path, required=True)
+    blind.add_argument("--seconds", type=positive, default=1800)
+    blind.add_argument("--gpu", action="store_true", help="Expose the WSL GPU to prediction only")
+    agent = commands.add_parser("harness", help="Set or inspect the managed harness for a field")
+    agent.add_argument("field", type=Path)
+    agent.add_argument("--config", type=Path, help="Owner-reviewed JSON profile")
+    agent.add_argument(
+        "--check", action="store_true", help="Run an isolation check without calling the model"
+    )
     mcp = commands.add_parser("mcp", help="Serve one field to a local MCP client over stdio")
     mcp.add_argument("field", type=Path)
     mcp.add_argument(
@@ -148,10 +201,24 @@ def main():
     run.add_argument("fields", nargs="+", type=Path)
     run.add_argument("--rounds", type=positive, default=1)
     run.add_argument("--parallel", type=positive, default=1)
-    run.add_argument("--mode", choices=["doctor", "test-queue", "auto"], default="doctor")
+    run.add_argument("--mode", choices=[*CHECKS, "test-queue", "auto"], default="doctor")
     run.add_argument("--idea", help="Name of a prepared candidate in each field for test-queue")
     opts = p.parse_args()
     try:
+        if opts.action == "blind":
+            paths = [
+                linux_path(p.resolve(strict=True)) for p in (opts.snapshot, opts.inputs, opts.judge)
+            ]
+            cmd, env = dispatcher(
+                [*paths, str(opts.seconds)] + (["--gpu"] if opts.gpu else []), "blind.py"
+            )
+            return subprocess.call(cmd, env=env, stdin=subprocess.DEVNULL)
+        if opts.action == "harness":
+            folder = next(iter(read_fields([opts.field])))
+            if opts.config:
+                save_profile(folder, json.loads(opts.config.read_text(encoding="utf-8-sig")))
+            print(json.dumps(harness.summary(harness.load(folder)), ensure_ascii=False), flush=True)
+            return launch(folder, ["check-isolation"]) if opts.check else 0
         if opts.action == "mcp":
             return serve(opts.field, opts.allow_submit)
         if opts.action == "new":

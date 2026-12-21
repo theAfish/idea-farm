@@ -5,7 +5,7 @@ Use any local harness with an [MCP stdio client](https://modelcontextprotocol.io
 ## 一分钟接入
 
 1. 准备 Python 3.10+ 和[离线运行环境](runtime.md)。服务端使用 Linux 的 Bubblewrap，Windows 入口自动转到 WSL Ubuntu。仓库与田目录都应能在该环境中访问。
-2. 在仓库根运行 `python dashboard.py`，打开一块田，点击“接入 MCP → 复制配置”。在同一台机器的客户端添加本地 stdio 服务。也可以用 `python ideafarm.py new ../fields/demo` 创建空白田，照下面的格式填写绝对路径。
+2. 在仓库根运行 `python dashboard.py`，打开一块田，点击“研究 Agent → 外部 MCP 配置 → 复制配置”。在同一台机器的客户端添加本地 stdio 服务。也可以用 `python ideafarm.py new ../fields/demo` 创建空白田，照下面的格式填写绝对路径。
 3. 请求客户端列出工具并调用 `field_context`。新田应返回空目标、空指标和四个只读工具。接入不需要启动网页服务，已有田请直接使用原目录。
 4. 需要实验时，由田主填写任务、评测程序和预算，确认可见资料，批准当前阶段。将客户端配置换成可提交版本并重新连接。命令行用户在田内将 `task.json` 的 `approved` 设为 `true`，再把 `--allow-submit` 作为独立参数追加到数组末尾。
 
@@ -67,8 +67,6 @@ append_note         {"note":"r1 ..."}
 
 工具进程和实验进程运行在独立的离线命名空间。外部 harness 仍拥有它自身的权限，**请为研究 Agent 禁用宿主终端、其他文件工具、不相关的 MCP 服务与跨田记忆**。不要授予它修改服务启动命令或访问管理台的权限。外部模型可能收到工具读出的全部内容。把方案、文件与日志视为不可信输入。开发评测可反复观察，隐藏测试和独立评分始终放在田外。
 
-## 如果需要由农场主动启动 harness
+## 在农场托管的进程中使用 MCP
 
-接入上述工具无需编写适配器。希望使用 `batch --mode auto` 让农场发起会话时，可在田内 `adapters/<name>.py` 提供受信任的启动模块，在 Linux 环境设置 `IDEA_FARM_ADAPTER=<name>`。默认实现见 [codex.py](../runtime/adapters/codex.py)。
-
-模块导出 `command(mode, prompt, box, python, root)`。其中 mode 为 `auto`、`interactive` 或 `check-isolation`，box 是已配置当前田的 Bubblewrap 参数，python 是箱内解释器路径，root 是宿主田目录。启动时返回以 box 开头的完整 argv，拒绝不支持的模式。自检时自行验证命令隔离，失败退出，成功返回 None。启动模块在宿主进程中加载，必须由田主审查和安装。禁止从候选、参考资料或模型输出动态加载启动模块。
+若要隔离整个客户端，请配置[托管 Agent](harness.md)。通用命令的沙箱内预置 `/usr/bin/python3 -I -B /opt/field_mcp.py --allow-submit`，供需要 stdio 工具的客户端在沙箱内启动。该进程复用本轮单田队列和宿主提交预算，无需在沙箱中启动第二层调度器。也可以直接使用田内的 submit.py。已在宿主上运行的客户端不会因连接此工具而获得隔离。

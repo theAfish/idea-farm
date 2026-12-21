@@ -929,3 +929,51 @@ footer {
     font-size: 12px;
   }
 }
+
+.agent-layout {
+  display: grid;
+  grid-template-columns: minmax(0, 1.8fr) minmax(280px, 1fr);
+  gap: 20px;
+  align-items: start;
+}
+.agent-form,
+.agent-side,
+.agent-form .in > div {
+  min-width: 0;
+}
+.agent-form select {
+  width: 100%;
+}
+.agent-form .link {
+  cursor: pointer;
+}
+.agent-form pre,
+.agent-side,
+#agentEditor .tag {
+  overflow-wrap: anywhere;
+  white-space: normal;
+}
+.agent-form pre {
+  white-space: pre-wrap;
+}
+[data-do="tab"][data-v="agent"]:not(.tab) {
+  max-width: 240px;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+@media (max-width: 920px) {
+  .agent-layout {
+    display: block;
+  }
+  .agent-side {
+    margin-top: 16px;
+  }
+}
+@media (max-width: 690px) {
+  #nav {
+    gap: 5px;
+  }
+  #nav a .ico {
+    display: none;
+  }
+}

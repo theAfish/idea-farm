@@ -16,11 +16,18 @@ def create(directory, example=None):
     if example not in (None, "carbon"):
         raise ValueError(f"Unknown example: {example}")
     out.mkdir(parents=True)
-    for subdir in ("engine", "lab/ideas", "lab/runs", "data", "references"):
+    for subdir in ("engine", "adapters", "lab/ideas", "lab/runs", "data", "references"):
         (out / subdir).mkdir(parents=True)
     for rel in (
         "dispatch.py",
         "mcp_server.py",
+        "agent_entry.py",
+        "model_proxy.py",
+        "harness.py",
+        "isolation.py",
+        "adapters/__init__.py",
+        "adapters/codex.py",
+        "adapters/codex.toml",
         "field.ps1",
         "launch.sh",
         "task.json",
@@ -33,10 +40,6 @@ def create(directory, example=None):
         "engine/submit.py",
     ):
         shutil.copyfile(ROOT / "runtime" / rel, out / rel)
-    (out / "adapters").mkdir()
-    for path in (ROOT / "runtime/adapters").glob("*"):
-        if path.suffix in (".py", ".toml"):
-            shutil.copyfile(path, out / "adapters" / path.name)
     if example:
         # Copy only the named source files. Never import a local data directory.
         src = ROOT / "examples" / example

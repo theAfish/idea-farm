@@ -4,7 +4,7 @@
 
 **一块田，一个独立的研究问题。** 你定义目标、判断标准和可用资料，你选择的 Agent 在田里提出方案、运行实验、读结果，再决定下一步。多块田可以分批并行，各自保留记录，下一次会话从上一次的证据继续。
 
-Idea Farm gives each research question an independent workspace, evaluation protocol and experiment history. [Connect a local agent over MCP](docs/mcp.md) or run bounded batches with a launcher adapter. The field, offline worker and MCP server run without Codex.
+Idea Farm runs your agent **inside a per-field sandbox**. Bring a Linux CLI and a [JSON profile](docs/harness.md), choose an optional inference gateway, or explicitly select the built-in Codex login profile. Experiment workers run offline. External MCP clients retain their own permissions.
 
 | 概念 | 在项目里是什么 |
 | --- | --- |
@@ -22,21 +22,19 @@ Idea Farm gives each research question an independent workspace, evaluation prot
 python dashboard.py
 ~~~
 
-管理台默认只监听本机，将新田放在仓库旁的 `idea-fields/`。可在网页上创建田、设置目标与指标、上传数据和参考文件、导入评测程序、分批调度并查看实验曲线。首次运行默认只做环境自检。开启自动演化需要显式批准，且涉及联网和模型额度。
+管理台默认只监听本机，将新田放在仓库旁的 `idea-fields/`。可在网页上创建田、设置目标与指标、上传数据和参考文件、导入评测程序、分批调度并查看实验曲线。首次运行默认只做环境自检。开启自动演化需要显式批准，使用在线模型时会消耗额度。
 
 每块田可以划分多个**培养阶段**。从任意完成的实验创建新阶段，保留上一阶段的评测协议和结果。可以自由调整目标，也可以指定只允许修改的文件，配合自定义等价检查约束改动。详见[阶段管理与安全边界](docs/dashboard.md)。
 
-## 接入自己的 Agent
+## 配好一次 Agent，在多块田独立演化
 
-在研究田页面点击 **接入 MCP**，把本机配置复制到支持 stdio 的客户端。默认只读。确认本阶段的目标、指标、评测函数和预算后，可以单独生成允许提交的配置。原有 Agent 继续负责模型、登录和多轮决策，Idea Farm 负责候选快照、离线执行和实验记录。
+1. 顶部打开 **研究 Agent**，填写 Linux 命令或导入 [通用配置](profiles/command.json)。程序包只需放在自己的机器上。已使用 Codex 的人可直接选择 [内置 Codex](profiles/codex.json)。
+2. 点击 **隔离自检**，再保存为新田默认配置。已有田可以单独切换 Agent。自检不运行自定义程序、不发送模型请求。
+3. 开田，填写你的目标、指标、资料和评测方法。选择 **运行 → 自动演化 · 托管 Agent**，核对研究田和预算，再批准。每轮结束后，下一轮继续读取本田笔记和实验记录。
 
-命令行创建的田也能直接接入。将以下命令作为本机 MCP 服务的启动命令，路径换成自己的绝对路径。
+通用命令默认离线。指定模型代理后，真实密钥留在宿主。内置 Codex 兼容现有登录方式，CLI 主进程能联网并读取登录文件。两者都从农场的沙箱内启动。[配置命令与模型代理](docs/harness.md) · [运行环境和隔离边界](docs/runtime.md)
 
-~~~sh
-python /path/to/idea-farm/ideafarm.py mcp /path/to/field
-~~~
-
-客户端先调用 `field_context`。需要提交时，田主批准后在启动参数末尾添加 `--allow-submit`。本接口只限制通过它发出的调用。**请另外限制外部 Agent 的终端、文件工具和联网权限，盲测材料始终留在田外。** 详见[配置、工具参数和适配说明](docs/mcp.md)。
+如需由现有客户端自行发起请求，在田内的“研究 Agent”页选择 [外部 MCP 配置](docs/mcp.md)。外部客户端保持其自身权限，农场无法限制它原有的终端或文件工具。
 
 ## 从两块空白田开始
 
@@ -68,9 +66,11 @@ python ideafarm.py status ../fields/a
 
 ## 分批并行
 
-两块田都准备好后，选择 `auto` 让本地适配器主动启动研究会话。默认适配器为 Codex，会连接模型并使用额度。外部 MCP 连接的轮次和并发由客户端管理。
+命令行创建的田需单独指定研究 Agent。将下方的 agent.json 换成自己准备的配置，或使用 profiles/codex.json。未配置的田拒绝自动启动。
 
 ~~~sh
+python ideafarm.py harness ../fields/a --config agent.json --check
+python ideafarm.py harness ../fields/b --config agent.json --check
 python ideafarm.py batch ../fields/a ../fields/b --mode auto --parallel 2 --rounds 3
 python ideafarm.py status ../fields/a ../fields/b
 ~~~
@@ -90,8 +90,10 @@ python ideafarm.py status ../fields/a ../fields/b
 
 - [运行环境和信任边界](docs/runtime.md) 说明挂载、联网方式、可见数据和离线验收。仅在自己信任的工作区运行宿主脚本。
 - [独立案例](examples/carbon/README.md) 只在显式选择时复制。空白田不会带入案例、参考模型、旧研究笔记或其他田的数据。外层会话也应避免将案例内容注入研究提示。
-- 开发评测可被反复观察。需要独立结论时，请另行评测冻结后的候选，不要把隐藏测试结果回流到研究会话。
+- 开发评测可被反复观察。最终评测请将冻结模型交给田外的 [blind 命令](docs/runtime.md#独立评测)。预测和评分分别运行，结果不回流到研究田。
 
 ~~~sh
 python -B -m unittest discover -s tests
+# Linux / WSL + Bubblewrap, local simulation without an API key
+python3 -B tests/managed_smoke.py
 ~~~

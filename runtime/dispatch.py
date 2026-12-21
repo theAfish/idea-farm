@@ -1,7 +1,6 @@
 """Trusted launcher. Never import or evaluate a candidate in this process."""
 
 import ast
-import importlib.util
 import json
 import os
 import re
@@ -11,24 +10,24 @@ import sys
 import tempfile
 import threading
 import time
-from contextlib import contextmanager, nullcontext
+from contextlib import ExitStack, contextmanager, nullcontext
 from pathlib import Path
 
 runtime = Path(__file__).resolve().parent
 # The repository launcher can also bridge existing field snapshots.
-root = Path.cwd() if sys.argv[1:2] == ["mcp"] else runtime
+root = Path.cwd() if sys.argv[1:2] in (["mcp"], ["--field"]) else runtime
+if sys.argv[1:2] == ["--field"]:
+    del sys.argv[1]
+# -I omits the working directory. Load only the installed launcher's modules.
+sys.path.insert(0, str(runtime))
+from isolation import ro, system_box
+
 os.chdir(root)
 if (root / "task.json").is_symlink():
     sys.exit("Expected a local task.json file")
 task = json.loads((root / "task.json").read_text(encoding="utf8"))
-python = "/usr/bin/python3"
-python_mount = []
-if os.environ.get("IDEA_FARM_ENV"):
-    env = Path(os.environ["IDEA_FARM_ENV"]).resolve(strict=True)
-    if env in (Path("/"), Path.home(), Path("/mnt")) or not (env / "bin/python").is_file():
-        sys.exit("Use a dedicated Python environment")
-    python = "/opt/env/bin/python"
-    python_mount = ["--ro-bind", str(env), "/opt/env"]
+
+base, python = system_box()
 for d in ("lab", "lab/ideas", "lab/runs", "data", "references", "engine"):
     p = root / d
     if not p.is_dir() or p.is_symlink():
@@ -54,76 +53,12 @@ def require_ready():
             sys.exit("Expected positive integer for " + key)
 
 
-def ro(src, dst):
-    return ["--ro-bind", str(src), dst]
-
-
-common = [
-    "/usr/bin/bwrap",
-    "--unshare-all",
-    "--die-with-parent",
-    "--new-session",
-    "--cap-drop",
-    "ALL",
-    "--clearenv",
-    *ro("/usr", "/usr"),
-    "--symlink",
-    "usr/bin",
-    "/bin",
-    "--symlink",
-    "usr/lib",
-    "/lib",
-    "--symlink",
-    "usr/lib64",
-    "/lib64",
-    "--proc",
-    "/proc",
-    "--dev",
-    "/dev",
-    *ro("/etc/ld.so.cache", "/etc/ld.so.cache"),
-    *python_mount,
-    "--symlink",
-    python,
-    "/opt/bin/python",
-    "--tmpfs",
-    "/tmp",
-    "--dir",
-    "/tmp/user",
+common = base + [
     *ro(root / "engine", "/project/engine"),
     *ro(root / "data", "/project/data"),
     *ro(root / "lab", "/project/lab"),
     *ro(root / "references", "/project/references"),
     *ro(root / "task.json", "/project/task.json"),
-    "--setenv",
-    "PATH",
-    "/opt/bin:/opt/env/bin:/usr/bin:/bin",
-    "--setenv",
-    "HOME",
-    "/tmp/user",
-    "--setenv",
-    "USER",
-    "researcher",
-    "--setenv",
-    "LANG",
-    "C.UTF-8",
-    "--setenv",
-    "LD_LIBRARY_PATH",
-    "/usr/lib/wsl/lib",
-    "--setenv",
-    "OMP_NUM_THREADS",
-    "2",
-    "--setenv",
-    "OPENBLAS_NUM_THREADS",
-    "1",
-    "--setenv",
-    "PYTHONNOUSERSITE",
-    "1",
-    "--setenv",
-    "PYTHONDONTWRITEBYTECODE",
-    "1",
-    "--setenv",
-    "PYTHONUNBUFFERED",
-    "1",
     "--chdir",
     "/project/lab",
 ]
@@ -181,7 +116,7 @@ def run_one(q, req, allowed):
         # No inherited input, no evaluation on the host, no output file chosen by caller.
         with tempfile.TemporaryFile() as log:
             code = sp.call(
-                cmd, stdin=sp.DEVNULL, stdout=log, stderr=sp.STDOUT, timeout=task["job_seconds"]
+                cmd, env={}, stdin=sp.DEVNULL, stdout=log, stderr=sp.STDOUT, timeout=task["job_seconds"]
             )
             log.seek(max(0, log.tell() - 48000))
             msg = log.read().decode("utf8", errors="replace")
@@ -196,43 +131,73 @@ def run_one(q, req, allowed):
     os.replace(f.name, req.with_suffix(".reply"))
 
 
-def adapter_command(mode, args, box, remaining):
-    name = os.getenv("IDEA_FARM_ADAPTER", "codex")
-    if not re.fullmatch("[a-zA-Z][a-zA-Z0-9_]*", name):
-        sys.exit("Invalid adapter name")
-    source = runtime / "adapters" / (name + ".py")
-    if not source.is_file():
-        sys.exit(f"Missing local adapter: {name}")
-    spec = importlib.util.spec_from_file_location("field_adapter", source)
-    adapter = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(adapter)
+def managed_command(mode, args, box, stack):
+    from harness import load
+    from model_proxy import gateway
+
+    if os.environ.get("IDEA_FARM_ADAPTER"):
+        sys.exit("IDEA_FARM_ADAPTER has been retired. Configure a managed harness instead.")
+    try:
+        profile = load(root)
+        network = stack.enter_context(gateway(profile))
+    except (OSError, ValueError) as exc:
+        sys.exit(str(exc))
     prompt = (
         " ".join(args)
         or "Continue this field according to task.json and the latest ledger. Record evidence and stop within budget."
     )
-    prompt = f"Read AGENTS.md first. At most {remaining} submissions this session. " + prompt
-    client = adapter.command(mode, prompt, box.copy(), python, root)
-    if mode == "check-isolation":
-        return None
-    if not client or client[: len(box)] != box:
-        sys.exit("Adapter must use the supplied sandbox")
-    return client
+    prompt = f"Read AGENTS.md first. At most {task['max_jobs']} submissions this session. " + prompt
+    if profile["kind"] == "codex":
+        from adapters import codex
+
+        return codex.command(mode, prompt, box, python, profile)
+    bundle = profile.get("bundle")
+    if bundle:
+        store = Path(os.environ.get("IDEA_FARM_AGENTS", Path.home() / ".local/share/idea-farm/agents"))
+        folder = store / bundle
+        if folder.is_symlink() or not folder.is_dir():
+            sys.exit(f"Missing dedicated harness bundle: {folder}")
+        box += ro(folder, "/opt/harness")
+    return (
+        box
+        + network
+        + ro(runtime / "agent_entry.py", "/opt/agent_entry.py")
+        + ro(runtime / "engine/probe.py", "/opt/agent_probe.py")
+        + ro(runtime / "mcp_server.py", "/opt/field_mcp.py")
+        + [
+            "--",
+            "/usr/bin/python3",
+            "-I",
+            "-B",
+            "/opt/agent_entry.py",
+            mode,
+            json.dumps(profile),
+            prompt,
+        ]
+    )
 
 
 def session(mode, args, q):
-    remaining = task["max_jobs"]
     box = common + ["--bind", str(q), "/project/exchange"]
-    if mode == "test-queue":
-        client = box + ["--", python, "/project/engine/submit.py", *args]
-    else:
-        box += ["--bind", str(root / "lab/ideas"), "/project/lab/ideas"]
-        if mode == "mcp":
-            client = box + bridge_command(args)
+    with ExitStack() as stack:
+        if mode == "test-queue":
+            client = box + ["--", python, "/project/engine/submit.py", *args]
         else:
-            client = adapter_command(mode, args, box, remaining)
-            if mode == "check-isolation":
-                return 0
-    with sp.Popen(client) as process:
+            box += ["--bind", str(root / "lab/ideas"), "/project/lab/ideas"]
+            if mode == "mcp":
+                client = box + bridge_command(args)
+            else:
+                client = managed_command(mode, args, box, stack)
+                if client is None:
+                    return 0
+                if mode == "check-isolation":
+                    return sp.call(client, env={}, stdin=sp.DEVNULL)
+        return pump(client, q)
+
+
+def pump(client, q):
+    remaining = task["max_jobs"]
+    with sp.Popen(client, env={}) as process:
         try:
             while True:
                 # Drain the last atomic submission even if the client has just disconnected.
@@ -263,7 +228,10 @@ def bridge_command(args):
 
 def probe(box):
     code = sp.call(
-        box + ["--", python, "/project/engine/probe.py", "worker"], stdin=sp.DEVNULL, stdout=sys.stderr
+        box + ["--", python, "/project/engine/probe.py", "worker"],
+        env={},
+        stdin=sp.DEVNULL,
+        stdout=sys.stderr,
     )
     if code:
         sys.exit("Offline worker check failed")
@@ -300,14 +268,14 @@ if __name__ == "__main__":
     mode = sys.argv[1] if len(sys.argv) > 1 else "doctor"
     args = sys.argv[2:]
     if mode == "status":
-        sys.exit(sp.call(common + ["--", python, "/project/engine/status.py"]))
+        sys.exit(sp.call(common + ["--", python, "/project/engine/status.py"], env={}))
     if mode in ("doctor", "worker-check"):
         probe(gpu)
         sys.exit(0)
     if mode == "mcp":
         if not args:
             # A read-only connection never reserves the experiment queue.
-            sys.exit(sp.call(common + bridge_command([])))
+            sys.exit(sp.call(common + bridge_command([]), env={}))
         if not (root / "engine/evaluate.py").is_file():
             sys.exit("MCP submissions require the standard directory-based evaluator")
         if args != ["--allow-submit"]:
@@ -325,7 +293,7 @@ if __name__ == "__main__":
             require_ready()
             probe(gpu)
         if mode == "run":
-            sys.exit(sp.call(worker_command(args), timeout=task["job_seconds"]))
+            sys.exit(sp.call(worker_command(args), env={}, timeout=task["job_seconds"]))
         indicator = dashboard_connection() if mode == "mcp" else nullcontext()
         with indicator, tempfile.TemporaryDirectory(prefix="idea-farm-", dir="/tmp") as temp:
             sys.exit(session(mode, args, Path(temp)))

@@ -5,6 +5,7 @@ import sys
 from pathlib import Path
 
 worker = sys.argv[1:] == ["worker"]
+managed = sys.argv[1:] == ["managed"]
 assert not Path("/project/dispatch.py").exists()
 assert {p.name for p in Path("/project").iterdir()} <= {
     "engine",
@@ -40,6 +41,12 @@ if not worker:
         with p.open("x") as f:
             f.write("ok")
         p.unlink()
+    if managed:
+        interfaces = {name for _, name in socket.if_nameindex()}
+        assert interfaces <= {"lo"} and not Path("/proc/net/route").read_text().splitlines()[1:]
+        assert not any(name.endswith("_KEY") for name in os.environ)
+        print("Managed namespace: field inputs read-only, ideas writable, host home and credentials absent")
+        sys.exit(0)
     try:
         with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
             s.bind(("127.0.0.1", 0))

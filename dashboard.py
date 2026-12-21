@@ -7,6 +7,7 @@ import os
 import re
 import stat
 import sys
+import tempfile
 import threading
 import time
 import uuid
@@ -16,6 +17,7 @@ from urllib.parse import unquote, urlsplit
 
 import ideafarm
 import init
+from runtime import harness
 
 WEB = init.ROOT / "web"
 RUN = re.compile(r"[a-zA-Z0-9][a-zA-Z0-9_-]{0,79}")
@@ -169,6 +171,8 @@ class Farm:
         require(name, "请填写研究田名称")
         key = "f-" + uuid.uuid4().hex[:12]
         f = init.create(self.root / key)
+        if (self.root / harness.PROFILE).exists():
+            ideafarm.save_profile(f, harness.load(self.root))
         task = read(f / "task.json")
         task.update(
             name=name, stage={"id": 1, "title": "阶段 1", "base": "", "locked": False, "editable": []}
@@ -197,9 +201,14 @@ class Farm:
                     j["status"] = "interrupted"
                 jobs.append(j)
         mcp = connected(f)
+        try:
+            agent = harness.summary(harness.load(f))
+        except (OSError, ValueError):
+            agent = None
         data = {
             "id": f.name,
             "mcp": mcp,
+            "agent": agent,
             "name": t["name"],
             "task": t,
             "archive": False,
@@ -302,7 +311,7 @@ class Farm:
     def launch(self, p):
         require(not self.running, "已有批次在运行")
         mode = p["mode"]
-        require(mode in ("doctor", "auto", "test-queue"), "未知模式")
+        require(mode in (*ideafarm.CHECKS, "auto", "test-queue"), "未知模式")
         rounds = number(p["rounds"], 100) if mode == "auto" else 1
         parallel = number(p["parallel"], 16)
         require(isinstance(p["ids"], list) and p["ids"], "请先选择研究田")
@@ -312,6 +321,10 @@ class Farm:
             t = read(f / "task.json")
             if mode != "doctor":
                 require(not connected(f), "请先关闭外部 MCP 提交连接")
+            if mode in ("auto", "check-isolation"):
+                require((f / harness.PROFILE).is_file(), t["name"] + " 尚未配置研究 Agent")
+                harness.load(f)
+            if mode not in ideafarm.CHECKS:
                 require(p.get("confirm") is True, "需要明确批准")
                 ready(t, (f / "engine/evaluate.py").read_text(encoding="utf8"))
             if mode == "test-queue":
@@ -322,7 +335,7 @@ class Farm:
                 )
             fields[f] = t
         for f, t in fields.items():
-            if mode != "doctor":
+            if mode not in ideafarm.CHECKS:
                 t["approved"] = True
                 write(f / "task.json", t)
         self.running = True
@@ -343,6 +356,9 @@ class Farm:
             job = {
                 "id": uid,
                 "mode": mode,
+                "agent": harness.summary(harness.load(f))
+                if mode in ("auto", "check-isolation")
+                else None,
                 "round": n,
                 "total": rounds,
                 "stage": fields[f]["stage"]["id"],
@@ -386,7 +402,25 @@ class Farm:
                 self.running = False
 
     def handle(self, route, p):
+        if route == "validate-agent":
+            return harness.validate(p["profile"])
+        if route == "test-agent":
+            # A fresh field keeps checks independent of research inputs. No harness command is executed.
+            profile = harness.validate(p["profile"])
+            with tempfile.TemporaryDirectory(dir=self.root) as work:
+                scratch = init.create(Path(work) / "check")
+                ideafarm.save_profile(scratch, profile)
+                with tempfile.TemporaryFile() as log:
+                    code = ideafarm.launch(scratch, ["check-isolation"], log)
+                    log.seek(0)
+                    return {"ok": code == 0, "log": log.read(16000).decode("utf8", "replace")}
         with self.lock:
+            if route == "agent" and not p.get("id"):
+                return {"profile": read(self.root / harness.PROFILE)}
+            if route == "set-agent" and not p.get("id"):
+                profile = harness.validate(p["profile"])
+                ideafarm.save_profile(self.root, profile)
+                return harness.summary(profile)
             if route == "state":
                 return self.snapshot()
             if route == "create":
@@ -394,6 +428,15 @@ class Farm:
             if route == "launch":
                 return self.launch(p)
             f = self.field(p["id"])
+            if route == "agent":
+                return {"profile": read(f / harness.PROFILE), "saved": read(self.root / harness.PROFILE)}
+            if route == "set-agent":
+                require(f.name not in self.active and not connected(f), "请先结束本田运行和提交连接")
+                profile = harness.validate(p["profile"])
+                ideafarm.save_profile(f, profile)
+                if p.get("remember") is True:
+                    ideafarm.save_profile(self.root, profile)
+                return harness.summary(profile)
             if route == "mcp":
                 task = read(f / "task.json")
                 require(p["stage"] == task["stage"]["id"], "阶段已切换，请刷新")

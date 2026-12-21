@@ -1,0 +1,8 @@
+{
+  "kind": "command",
+  "name": "My Agent",
+  "bundle": "my-agent",
+  "command": ["/usr/bin/python3", "/opt/harness/agent.py", "{prompt}"],
+  "provider": "LAB",
+  "stdin": false
+}
